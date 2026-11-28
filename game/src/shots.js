@@ -1,79 +1,102 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// turkey could move, keep clear of knives, chase the lowest corn when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_KNIFE } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// The screenshot scenes behind ?shot=title|run|kitchen|caught. Each one builds a real world state
+// (the same fields the game simulates) and leaves it at a chosen moment: the title, a farm run with
+// the farmer on your tail, a kitchen duck under a thrown knife, and the caught end screen. Named
+// scenes are staged rather than replayed so a capture never depends on an autopilot's luck.
+import { FIELD, KNIFE, PX_PER_M, SCREEN, STAGES } from './config.js';
 
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the knives speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the turkey and a knife. */
-const MARGIN = 10;
-
-/** Seconds until moving in `direction` (-1, 0, 1) runs the turkey into a knife; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_KNIFE) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
-    }
-  }
-  return Infinity;
+function stageStart(index) {
+  let total = 0;
+  for (let stage = 0; stage < index; stage += 1) total += STAGES[stage].length * PX_PER_M;
+  return total;
 }
 
-/** Of the safe ways to move, the one toward the lowest corn (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let corn = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_KNIFE && (corn === null || item.y > corn.y)) corn = item;
-  }
-  const target = corn === null ? FIELD.width / 2 : corn.x + corn.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
-    }
-  }
-  return best;
+function setStage(state, index, offsetMeters) {
+  state.stageIndex = index;
+  state.stageStart = stageStart(index);
+  state.distance = state.stageStart + offsetMeters * PX_PER_M;
+  state.meters = Math.floor(state.distance / PX_PER_M);
+  state.time = 3.2;
+  state.flash = 0;
+  state.shake = 0;
+  state.spotted = 0;
+  state.knifeWarn = 0;
+  state.banner = 0;
 }
 
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
- */
 export function stageShot(name, world) {
+  const state = world.state;
   world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
+
+  if (name === 'run') {
+    setStage(state, 0, 170);
+    state.gap = 108;
+    state.farmer.gap = 108;
+    state.farmer.pose = 'lunge';
+    state.farmer.anim = 5.4;
+    state.spotted = 1.1;
+    state.turkey.feet = FIELD.groundY - 126;
+    state.turkey.vy = -260;
+    state.turkey.onGround = false;
+    state.turkey.phase = 2.2;
+    world.placeHazard('hay', state.distance + 300);
+    world.placeHazard('pumpkin', state.distance + 820);
+    world.placeCover(state.distance + 1520);
+    state.dodges = 17;
+    state.hits = 0;
+    world.refreshScore();
+    return { screen: SCREEN.PLAY, best: 1620 };
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
+
+  if (name === 'kitchen') {
+    setStage(state, 2, 410);
+    state.gap = 150;
+    state.farmer.gap = 150;
+    state.farmer.pose = 'throw';
+    state.farmer.anim = 6.2;
+    state.knifeWarn = 0.42;
+    state.turkey.ducking = true;
+    state.turkey.feet = FIELD.groundY;
+    state.turkey.onGround = true;
+    world.placeHazard('flame', state.distance + 190);
+    world.placeHazard('counter', state.distance + 560);
+    world.placeHazard('shelf', state.distance + 1100);
+    state.knives.push({
+      x: state.distance - 130,
+      y: FIELD.groundY - KNIFE.bottom - KNIFE.h,
+      w: KNIFE.w,
+      h: KNIFE.h,
+      passed: false,
+      spin: 0,
+    });
+    state.dodges = 40;
+    state.hits = 1;
+    world.refreshScore();
+    return { screen: SCREEN.PLAY, best: 3180 };
   }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+
+  if (name === 'caught') {
+    setStage(state, 1, 310);
+    state.distance = state.stageStart + 3100;
+    state.meters = Math.floor(state.distance / PX_PER_M);
+    state.gap = 40;
+    state.caught = true;
+    state.won = false;
+    state.cause = 'caught';
+    state.farmer.gap = 40;
+    state.farmer.pose = 'grab';
+    state.farmer.anim = 3.4;
+    state.turkey.stun = 2;
+    state.turkey.ducking = false;
+    state.turkey.feet = FIELD.groundY;
+    state.dodges = 23;
+    state.hits = 2;
+    state.time = 5.6;
+    world.refreshScore();
+    return { screen: SCREEN.END, best: 2480 };
+  }
+
+  setStage(state, 0, 0);
+  state.time = 1.8;
+  state.banner = 0;
+  return { screen: SCREEN.TITLE, best: 1840 };
 }
